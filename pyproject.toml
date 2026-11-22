@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "windows-computer-use-mcp"
+description = "Native Windows desktop automation MCP server built on UI Automation, SendInput, and GDI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "cooolie" }]
+keywords = ["mcp", "windows", "computer-use", "desktop-automation", "ui-automation"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows :: Windows 10",
+  "Operating System :: Microsoft :: Windows :: Windows 11",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: User Interfaces",
+]
+dependencies = ["comtypes>=1.4.0"]
+dynamic = ["version"]
+
+[project.scripts]
+computer-use-windows = "computer_use_windows.server:main"
+
+[project.urls]
+Repository = "https://github.com/cooolie/windows-computer-use-mcp"
+Issues = "https://github.com/cooolie/windows-computer-use-mcp/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "computer_use_windows.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["computer_use_windows*"]

@@ -1,0 +1,23 @@
+{
+  "name": "computer-use-windows",
+  "displayName": "Computer Use (Windows)",
+  "version": "0.1.0",
+  "description": "Control local Windows applications through a native UI Automation and SendInput MCP server.",
+  "author": {
+    "name": "cooolie"
+  },
+  "license": "MIT",
+  "keywords": ["windows", "computer-use", "mcp", "desktop-automation", "uia"],
+  "mcpServers": {
+    "computer-use": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/computer-use-mcp-server.py"],
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

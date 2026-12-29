@@ -241,6 +241,41 @@ class InputSafetyTests(unittest.TestCase):
         self.assertEqual(unicode_calls[2], ([0xD83D, 0xDE00], True))
         self.assertEqual(unicode_calls[3], ([0xD83D, 0xDE00], False))
 
+    def test_press_key_does_not_send_duplicate_keyup_on_success(self) -> None:
+        calls = []
+        with mock.patch.object(input_adapter, "_ensure_input_allowed"), mock.patch.object(
+            macos,
+            "post_key_event",
+            side_effect=lambda vk, down, flags=0: calls.append((vk, down, flags)),
+        ):
+            input_adapter.press_key("cmd+c")
+        self.assertEqual(
+            calls,
+            [
+                (keys.VK_COMMAND, True, keys.FLAG_COMMAND),
+                (keys.ALNUM_KEYCODES["c"], True, keys.FLAG_COMMAND),
+                (keys.ALNUM_KEYCODES["c"], False, keys.FLAG_COMMAND),
+                (keys.VK_COMMAND, False, 0),
+            ],
+        )
+
+    def test_press_key_releases_key_and_modifiers_on_failure(self) -> None:
+        calls = []
+
+        def fake_post(vk, down, flags=0):
+            calls.append((vk, down, flags))
+            if vk == keys.ALNUM_KEYCODES["c"] and not down and flags:
+                raise OSError("simulated failure")
+
+        with mock.patch.object(input_adapter, "_ensure_input_allowed"), mock.patch.object(
+            macos, "post_key_event", side_effect=fake_post
+        ):
+            with self.assertRaises(input_adapter.InputError):
+                input_adapter.press_key("cmd+c")
+
+        self.assertEqual(calls[-2], (keys.ALNUM_KEYCODES["c"], False, 0))
+        self.assertEqual(calls[-1], (keys.VK_COMMAND, False, 0))
+
 
 class WindowResolutionTests(unittest.TestCase):
     def _window(
@@ -328,6 +363,35 @@ class WindowResolutionTests(unittest.TestCase):
         ]
         with mock.patch.object(macos, "list_cg_windows", return_value=fake_windows):
             self.assertEqual(macos.top_level_window_at(400, 400), (9780, 64998))
+
+    def test_is_window_frontmost_ignores_tiny_helper_window(self) -> None:
+        win = self._window(200, "Safari", "Apple", pid=500)
+        fake_cg = [
+            {
+                "window_id": 199,
+                "pid": 500,
+                "owner": "Safari",
+                "title": "",
+                "layer": 0,
+                "alpha": 1.0,
+                "onscreen": True,
+                "rect": Rect(0, 0, 1, 1),
+            },
+            {
+                "window_id": 200,
+                "pid": 500,
+                "owner": "Safari",
+                "title": "Apple",
+                "layer": 0,
+                "alpha": 1.0,
+                "onscreen": True,
+                "rect": Rect(0, 0, 800, 600),
+            },
+        ]
+        with mock.patch.object(
+            apps_module, "frontmost_pid", return_value=500
+        ), mock.patch.object(macos, "list_cg_windows", return_value=fake_cg):
+            self.assertTrue(apps_module.is_window_frontmost(win))
 
 
 class FakeContext:
@@ -610,9 +674,14 @@ class _FakeAxSession(AxSession):
         }
         return mapping.get(attr, default)
 
-    def _copy_value_text(self, element) -> str:
+    def _copy_value_text(self, element, max_chars: int | None = None) -> str:
         element.value_reads += 1
+        if max_chars is not None:
+            return element.value[:max_chars]
         return element.value
+
+    def _live_window_rect(self, window: WindowInfo) -> Rect | None:
+        return window.rect
 
     def _copy_rect(self, element):
         return element.rect
@@ -690,8 +759,20 @@ class AxSessionTests(unittest.TestCase):
             macos, "virtual_screen_rect", return_value=Rect(0, 0, 1920, 1080)
         ):
             session.snapshot_window(self._window())
-            node.rect = (400, 500, 600, 700)
-            self.assertEqual(session.element_center(0), (500, 600))
+            node.rect = (400, 200, 600, 400)
+            self.assertEqual(session.element_center(0), (500, 300))
+
+            # Tall scrollable document view extending past window bottom (600)
+            # must clamp into the visible window bounds (200..600 -> center 400).
+            node.rect = (100, 200, 500, 1400)
+            self.assertEqual(session.element_center(0), (300, 400))
+
+            # Completely scrolled below window bottom (600) must be rejected.
+            node.rect = (100, 700, 500, 900)
+            with self.assertRaises(AxError):
+                session.element_center(0)
+
+            node.rect = (400, 200, 600, 400)
 
             node.enabled = False
             with self.assertRaises(AxError):

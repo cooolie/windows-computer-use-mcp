@@ -8,9 +8,10 @@ ABI-safe on both Apple Silicon (arm64) and Intel (x86_64).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 import sys
-from typing import Any
+from typing import Any, Iterator
 
 from .geometry import Rect
 
@@ -134,6 +135,7 @@ class _Frameworks:
         self.libproc: Any = None
         self.bool_true: int = 0
         self.bool_false: int = 0
+        self.run_loop_default_mode: int = 0
         self._msg_id: Any = None
         self._msg_id_int: Any = None
         self._msg_int: Any = None
@@ -206,6 +208,18 @@ class _Frameworks:
             ctypes.c_uint32,
         ]
         cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringCreateWithSubstring.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            CFRange,
+        ]
+        cf.CFStringCreateWithSubstring.restype = ctypes.c_void_p
+        cf.CFRunLoopRunInMode.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_double,
+            ctypes.c_bool,
+        ]
+        cf.CFRunLoopRunInMode.restype = ctypes.c_int32
 
         cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
         cf.CFArrayGetCount.restype = ctypes.c_long
@@ -233,6 +247,9 @@ class _Frameworks:
 
         self.bool_true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue").value or 0
         self.bool_false = ctypes.c_void_p.in_dll(cf, "kCFBooleanFalse").value or 0
+        self.run_loop_default_mode = (
+            ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode").value or 0
+        )
 
         # CoreGraphics signatures
         cg.CGGetActiveDisplayList.argtypes = [
@@ -400,6 +417,10 @@ class _Frameworks:
         objc.objc_getClass.restype = ctypes.c_void_p
         objc.sel_registerName.argtypes = [ctypes.c_char_p]
         objc.sel_registerName.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPush.argtypes = []
+        objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
+        objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
+        objc.objc_autoreleasePoolPop.restype = None
 
         self._msg_id = ctypes.CFUNCTYPE(
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
@@ -501,8 +522,8 @@ def cf_hash(ref: int) -> int:
     return int(_fw().cf.CFHash(ctypes.c_void_p(ref)))
 
 
-def cf_to_str(ref: int | None) -> str:
-    """Convert a ``CFStringRef`` (or compatible value) to a Python ``str``."""
+def cf_to_str(ref: int | None, max_chars: int | None = None) -> str:
+    """Convert a ``CFStringRef`` to a Python ``str``, optionally capping length."""
 
     if not ref:
         return ""
@@ -510,14 +531,31 @@ def cf_to_str(ref: int | None) -> str:
     ptr = ctypes.c_void_p(ref)
     if fw.cf.CFGetTypeID(ptr) != fw.cf.CFStringGetTypeID():
         return ""
-    length = fw.cf.CFStringGetLength(ptr)
+    length = int(fw.cf.CFStringGetLength(ptr))
     if length <= 0:
         return ""
-    max_bytes = fw.cf.CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1
-    buf = ctypes.create_string_buffer(max_bytes)
-    if fw.cf.CFStringGetCString(ptr, buf, max_bytes, kCFStringEncodingUTF8):
-        return buf.value.decode("utf-8", "replace")
-    return ""
+    sub_ref = 0
+    read_ptr = ptr
+    read_len = length
+    if max_chars is not None and max_chars >= 0 and length > max_chars:
+        sub_ref = int(
+            fw.cf.CFStringCreateWithSubstring(None, ptr, CFRange(0, int(max_chars)))
+            or 0
+        )
+        if sub_ref:
+            read_ptr = ctypes.c_void_p(sub_ref)
+            read_len = int(max_chars)
+    try:
+        max_bytes = (
+            fw.cf.CFStringGetMaximumSizeForEncoding(read_len, kCFStringEncodingUTF8) + 1
+        )
+        buf = ctypes.create_string_buffer(max_bytes)
+        if fw.cf.CFStringGetCString(read_ptr, buf, max_bytes, kCFStringEncodingUTF8):
+            return buf.value.decode("utf-8", "replace")
+        return ""
+    finally:
+        if sub_ref:
+            cf_release(sub_ref)
 
 
 def cf_to_int(ref: int | None, default: int = 0) -> int:
@@ -565,7 +603,7 @@ def cf_to_bool(ref: int | None, default: bool = False) -> bool:
     return default
 
 
-def cf_value_to_text(ref: int | None) -> str:
+def cf_value_to_text(ref: int | None, max_chars: int | None = None) -> str:
     """Convert a CFString/CFNumber/CFBoolean AXValue attribute into display text."""
 
     if not ref:
@@ -574,7 +612,7 @@ def cf_value_to_text(ref: int | None) -> str:
     ptr = ctypes.c_void_p(ref)
     tid = fw.cf.CFGetTypeID(ptr)
     if tid == fw.cf.CFStringGetTypeID():
-        return cf_to_str(ref)
+        return cf_to_str(ref, max_chars=max_chars)
     if tid == fw.cf.CFBooleanGetTypeID():
         return "true" if fw.cf.CFBooleanGetValue(ptr) else "false"
     if tid == fw.cf.CFNumberGetTypeID():
@@ -703,6 +741,31 @@ def get_process_path(pid: int) -> str:
     return buf.value.decode("utf-8", "replace")
 
 
+@contextmanager
+def _autorelease_pool() -> Iterator[None]:
+    """Drain temporary Objective-C autoreleased objects in non-AppKit processes."""
+
+    fw = _fw()
+    pool = fw.objc.objc_autoreleasePoolPush()
+    try:
+        yield
+    finally:
+        if pool:
+            fw.objc.objc_autoreleasePoolPop(pool)
+
+
+def pump_run_loop(timeout_seconds: float = 0.0) -> None:
+    """Pump the main CFRunLoop so ``NSWorkspace`` refreshes live app/focus state."""
+
+    fw = _fw()
+    if fw.run_loop_default_mode:
+        fw.cf.CFRunLoopRunInMode(
+            ctypes.c_void_p(fw.run_loop_default_mode),
+            float(max(0.0, timeout_seconds)),
+            False,
+        )
+
+
 def _ns_string_to_str(ns_str: int | None) -> str:
     if not ns_str:
         return ""
@@ -716,16 +779,18 @@ def frontmost_pid() -> int:
     """Return the PID of the frontmost macOS application, or 0."""
 
     fw = _fw()
-    ws_cls = fw.objc.objc_getClass(b"NSWorkspace")
-    if not ws_cls:
-        return 0
-    ws = fw._msg_id(ws_cls, fw.objc.sel_registerName(b"sharedWorkspace"))
-    if not ws:
-        return 0
-    app = fw._msg_id(ws, fw.objc.sel_registerName(b"frontmostApplication"))
-    if not app:
-        return 0
-    return int(fw._msg_int(app, fw.objc.sel_registerName(b"processIdentifier")))
+    with _autorelease_pool():
+        pump_run_loop(0.0)
+        ws_cls = fw.objc.objc_getClass(b"NSWorkspace")
+        if not ws_cls:
+            return 0
+        ws = fw._msg_id(ws_cls, fw.objc.sel_registerName(b"sharedWorkspace"))
+        if not ws:
+            return 0
+        app = fw._msg_id(ws, fw.objc.sel_registerName(b"frontmostApplication"))
+        if not app:
+            return 0
+        return int(fw._msg_int(app, fw.objc.sel_registerName(b"processIdentifier")))
 
 
 def running_app_info(pid: int) -> tuple[str, str]:
@@ -734,53 +799,56 @@ def running_app_info(pid: int) -> tuple[str, str]:
     if pid <= 0:
         return ("", "")
     fw = _fw()
-    cls = fw.objc.objc_getClass(b"NSRunningApplication")
-    if not cls:
-        return ("", "")
-    app = fw._msg_id_int(
-        cls,
-        fw.objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"),
-        int(pid),
-    )
-    if not app:
-        return ("", "")
-    name = _ns_string_to_str(
-        fw._msg_id(app, fw.objc.sel_registerName(b"localizedName"))
-    )
-    bundle = _ns_string_to_str(
-        fw._msg_id(app, fw.objc.sel_registerName(b"bundleIdentifier"))
-    )
-    return (name, bundle)
+    with _autorelease_pool():
+        cls = fw.objc.objc_getClass(b"NSRunningApplication")
+        if not cls:
+            return ("", "")
+        app = fw._msg_id_int(
+            cls,
+            fw.objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"),
+            int(pid),
+        )
+        if not app:
+            return ("", "")
+        name = _ns_string_to_str(
+            fw._msg_id(app, fw.objc.sel_registerName(b"localizedName"))
+        )
+        bundle = _ns_string_to_str(
+            fw._msg_id(app, fw.objc.sel_registerName(b"bundleIdentifier"))
+        )
+        return (name, bundle)
 
 
 def regular_app_pids() -> list[int]:
     """Return PIDs of running regular GUI applications (Dock apps)."""
 
     fw = _fw()
-    ws_cls = fw.objc.objc_getClass(b"NSWorkspace")
-    if not ws_cls:
-        return []
-    ws = fw._msg_id(ws_cls, fw.objc.sel_registerName(b"sharedWorkspace"))
-    if not ws:
-        return []
-    apps = fw._msg_id(ws, fw.objc.sel_registerName(b"runningApplications"))
-    if not apps:
-        return []
-    count = int(fw._msg_ulong(apps, fw.objc.sel_registerName(b"count")))
-    sel_at = fw.objc.sel_registerName(b"objectAtIndex:")
-    sel_policy = fw.objc.sel_registerName(b"activationPolicy")
-    sel_pid = fw.objc.sel_registerName(b"processIdentifier")
-    pids: list[int] = []
-    for index in range(count):
-        app = fw._msg_id_ulong(apps, sel_at, index)
-        if not app:
-            continue
-        policy = int(fw._msg_long(app, sel_policy))
-        if policy == NSApplicationActivationPolicyRegular:
-            pid = int(fw._msg_int(app, sel_pid))
-            if pid > 0:
-                pids.append(pid)
-    return pids
+    with _autorelease_pool():
+        pump_run_loop(0.0)
+        ws_cls = fw.objc.objc_getClass(b"NSWorkspace")
+        if not ws_cls:
+            return []
+        ws = fw._msg_id(ws_cls, fw.objc.sel_registerName(b"sharedWorkspace"))
+        if not ws:
+            return []
+        apps = fw._msg_id(ws, fw.objc.sel_registerName(b"runningApplications"))
+        if not apps:
+            return []
+        count = int(fw._msg_ulong(apps, fw.objc.sel_registerName(b"count")))
+        sel_at = fw.objc.sel_registerName(b"objectAtIndex:")
+        sel_policy = fw.objc.sel_registerName(b"activationPolicy")
+        sel_pid = fw.objc.sel_registerName(b"processIdentifier")
+        pids: list[int] = []
+        for index in range(count):
+            app = fw._msg_id_ulong(apps, sel_at, index)
+            if not app:
+                continue
+            policy = int(fw._msg_long(app, sel_policy))
+            if policy == NSApplicationActivationPolicyRegular:
+                pid = int(fw._msg_int(app, sel_pid))
+                if pid > 0:
+                    pids.append(pid)
+        return pids
 
 
 def activate_pid(pid: int) -> bool:
@@ -789,21 +857,26 @@ def activate_pid(pid: int) -> bool:
     if pid <= 0:
         return False
     fw = _fw()
-    cls = fw.objc.objc_getClass(b"NSRunningApplication")
-    if not cls:
-        return False
-    app = fw._msg_id_int(
-        cls,
-        fw.objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"),
-        int(pid),
-    )
-    if not app:
-        return False
-    fw._msg_bool(app, fw.objc.sel_registerName(b"unhide"))
-    options = NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps
-    return bool(
-        fw._msg_bool_ulong(app, fw.objc.sel_registerName(b"activateWithOptions:"), options)
-    )
+    with _autorelease_pool():
+        cls = fw.objc.objc_getClass(b"NSRunningApplication")
+        if not cls:
+            return False
+        app = fw._msg_id_int(
+            cls,
+            fw.objc.sel_registerName(b"runningApplicationWithProcessIdentifier:"),
+            int(pid),
+        )
+        if not app:
+            return False
+        fw._msg_bool(app, fw.objc.sel_registerName(b"unhide"))
+        options = (
+            NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps
+        )
+        return bool(
+            fw._msg_bool_ulong(
+                app, fw.objc.sel_registerName(b"activateWithOptions:"), options
+            )
+        )
 
 
 def list_cg_windows(on_screen_only: bool = True) -> list[dict[str, Any]]:

@@ -256,6 +256,8 @@ def type_text(text: str, interval_ms: int = 0) -> None:
         macos.post_unicode_event(chunk, True)
         macos.post_unicode_event(chunk, False)
         chunk.clear()
+        if interval_ms == 0:
+            time.sleep(0.002)
 
     try:
         for character in normalized:
@@ -304,20 +306,24 @@ def press_key(combo: str, count: int = 1) -> None:
     for index in range(repetitions):
         pressed: list[int] = []
         held_flags = 0
+        main_down = False
         try:
             for key in stroke.modifiers:
                 held_flags |= MODIFIER_FLAG_MAP.get(key, 0)
                 pressed.append(key)
                 macos.post_key_event(key, True, flags=held_flags)
+            main_down = True
             macos.post_key_event(stroke.virtual_key, True, flags=stroke.flags)
             macos.post_key_event(stroke.virtual_key, False, flags=stroke.flags)
+            main_down = False
         except OSError as exc:
             raise InputError(f"Key press {combo!r} failed: {exc}") from exc
         finally:
-            try:
-                macos.post_key_event(stroke.virtual_key, False, flags=0)
-            except Exception:
-                pass
+            if main_down:
+                try:
+                    macos.post_key_event(stroke.virtual_key, False, flags=0)
+                except Exception:
+                    pass
             for key in reversed(pressed):
                 held_flags &= ~MODIFIER_FLAG_MAP.get(key, 0)
                 try:

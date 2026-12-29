@@ -6,11 +6,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import macos
+from . import apps as apps_module, macos
 from .apps import WindowInfo
 from .geometry import Rect
 
 MAX_FIELD_CHARS = 500
+_POPUP_ROLES = frozenset({"AXMenu", "AXMenuItem", "AXPopover", "AXSheet"})
 
 # Roles that are primarily structural containers in control/content views.
 _CONTAINER_ROLES = frozenset(
@@ -244,12 +245,14 @@ class AxSession:
         finally:
             macos.cf_release(ref)
 
-    def _copy_value_text(self, element: Any) -> str:
+    def _copy_value_text(
+        self, element: Any, max_chars: int | None = None
+    ) -> str:
         err, ref = macos.ax_copy_attribute(int(element), "AXValue")
         if err != macos.kAXErrorSuccess or not ref:
             return ""
         try:
-            return macos.cf_value_to_text(ref)
+            return macos.cf_value_to_text(ref, max_chars=max_chars)
         finally:
             macos.cf_release(ref)
 
@@ -499,7 +502,9 @@ class AxSession:
                 value = (
                     "(password)"
                     if is_password
-                    else _clip(self._copy_value_text(element))
+                    else _clip(
+                        self._copy_value_text(element, max_chars=MAX_FIELD_CHARS + 1)
+                    )
                 )
                 raw_actions = self._raw_action_names(element)
                 actions = self._detect_actions(element, role, raw_actions)
@@ -592,9 +597,23 @@ class AxSession:
             )
         return record
 
-    def element_center(self, index: int) -> tuple[int, int]:
-        """Re-read the element's live state and return its screen center."""
+    def _live_window_rect(self, window: WindowInfo) -> Rect | None:
+        """Read the current window bounds for clipping scrollable document views."""
 
+        try:
+            return apps_module.refresh_window(window).rect
+        except OSError:
+            return window.rect
+
+    def element_center(self, index: int) -> tuple[int, int]:
+        """Re-read the element's live state and return its visible screen center.
+
+        Scrollable macOS document views (such as ``AXTextArea`` or ``AXWebArea``)
+        report their full unclipped virtual bounds; intersecting with the window
+        and desktop bounds keeps the target point inside the visible viewport.
+        """
+
+        snapshot = self.require_snapshot()
         record = self._element(index)
         if not self._copy_bool(record.element, "AXEnabled", record.enabled):
             raise AxError(
@@ -608,19 +627,32 @@ class AxSession:
                 f"Element {index} could not be re-read; it may have disappeared. "
                 "Call get_app_state again and use the new state_id."
             )
+        left, top, right, bottom = rect
+        if hidden or right <= left or bottom <= top:
+            raise AxError(
+                f"Element {index} is offscreen or hidden; scroll it into view or use coordinates."
+            )
+        visible = Rect(left, top, right, bottom)
         desktop_rect = None
         try:
             desktop_rect = macos.virtual_screen_rect()
         except OSError:
             desktop_rect = None
-        if self._is_offscreen(rect, hidden, None, desktop_rect):
-            raise AxError(
-                f"Element {index} is offscreen or hidden; scroll it into view or use coordinates."
-            )
-        left, top, right, bottom = rect
-        if right <= left or bottom <= top:
-            raise AxError(f"Element {index} has an empty bounding rectangle.")
-        return ((left + right) // 2, (top + bottom) // 2)
+        if desktop_rect is not None and not desktop_rect.is_empty():
+            visible = visible.clamp(desktop_rect)
+            if visible.is_empty():
+                raise AxError(
+                    f"Element {index} is offscreen or hidden; scroll it into view or use coordinates."
+                )
+        if record.role not in _POPUP_ROLES:
+            window_rect = self._live_window_rect(snapshot.window)
+            if window_rect is not None and not window_rect.is_empty():
+                visible = visible.clamp(window_rect)
+                if visible.is_empty():
+                    raise AxError(
+                        f"Element {index} is outside the visible window; scroll it into view or use coordinates."
+                    )
+        return visible.center
 
     def _focus_record(self, record: ElementRecord) -> None:
         if not self._copy_bool(record.element, "AXEnabled", record.enabled):

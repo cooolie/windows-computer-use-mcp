@@ -169,9 +169,7 @@ def list_windows() -> list[WindowInfo]:
         pid = int(entry["pid"])
         wid = int(entry["window_id"])
         owner = str(entry["owner"] or "")
-        if owner in {"Window Server", "WindowManager"}:
-            continue
-        if owner == "Dock" and not entry["title"]:
+        if owner in {"Window Server", "WindowManager", "Dock"}:
             continue
 
         proc_name, bundle_id, proc_path = app_meta(pid, owner)
@@ -373,6 +371,11 @@ def is_window_frontmost(window: WindowInfo) -> bool:
     for entry in macos.list_cg_windows(on_screen_only=True):
         if entry["layer"] != 0 or entry["alpha"] <= 0.0:
             continue
+        if entry["owner"] in {"Window Server", "WindowManager", "Dock"}:
+            continue
+        rect: Rect | None = entry["rect"]
+        if rect is None or rect.width <= 1 or rect.height <= 1:
+            continue
         if int(entry["pid"]) == window.pid:
             if not window.window_id or int(entry["window_id"]) == window.window_id:
                 return True
@@ -452,8 +455,12 @@ def activate_window(window: WindowInfo) -> bool:
                         finally:
                             macos.cf_release(c_ref)
                     if not still_min:
-                        break
-                    time.sleep(0.03)
+                        if not window.window_id or any(
+                            int(e["window_id"]) == window.window_id
+                            for e in macos.list_cg_windows(on_screen_only=True)
+                        ):
+                            break
+                    macos.pump_run_loop(0.03)
             macos.ax_set_bool_attribute(ax_win, "AXMain", True)
             macos.ax_perform_action(ax_win, "AXRaise")
     finally:
@@ -470,7 +477,7 @@ def activate_window(window: WindowInfo) -> bool:
                 finally:
                     macos.cf_release(ax_win)
             return True
-        time.sleep(0.02)
+        macos.pump_run_loop(0.02)
     return frontmost_pid() == window.pid
 
 

@@ -1,13 +1,13 @@
 {
   "name": "computer-use-windows",
-  "displayName": "Computer Use (Windows)",
-  "version": "0.1.0",
-  "description": "Control local Windows applications through a native UI Automation and SendInput MCP server.",
+  "displayName": "Computer Use (Windows & macOS)",
+  "version": "0.2.0",
+  "description": "Control local Windows and macOS applications through a native UI Automation / Accessibility (AXUIElement) and SendInput / CGEvent MCP server.",
   "author": {
     "name": "cooolie"
   },
   "license": "MIT",
-  "keywords": ["windows", "computer-use", "mcp", "desktop-automation", "uia"],
+  "keywords": ["windows", "macos", "computer-use", "mcp", "desktop-automation", "uia", "accessibility"],
   "mcpServers": {
     "computer-use": {
       "type": "stdio",

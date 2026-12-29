@@ -496,7 +496,7 @@ class ToolContext:
         )
 
     def _drag(self, arguments: dict[str, Any]) -> ToolResult:
-        self._target_window(arguments)
+        window = self._target_window(arguments)
         from_x = _optional_int(arguments, "from_x", 0, -1000000, 1000000)
         from_y = _optional_int(arguments, "from_y", 0, -1000000, 1000000)
         to_x = _optional_int(arguments, "to_x", 0, -1000000, 1000000)

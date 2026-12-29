@@ -22,6 +22,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+if sys.platform != "win32":
+    raise unittest.SkipTest("Windows-only test module")
+
 from computer_use_windows import apps as apps_module  # noqa: E402
 from computer_use_windows import capture  # noqa: E402
 from computer_use_windows import input as input_adapter  # noqa: E402

@@ -1,6 +1,5 @@
 # Windows & macOS Computer Use MCP
 
-[![tests](https://github.com/cooolie/windows-computer-use-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/cooolie/windows-computer-use-mcp/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A native Windows and macOS MCP server for desktop automation. It lets an MCP
@@ -262,8 +261,7 @@ python3 -m unittest discover -s tests -v
 
 The tests do not inject mouse or keyboard input. The stdio integration test
 starts the server, performs the MCP handshake, lists tools, and calls
-`list_apps`. GitHub Actions runs the suite on `windows-latest` and
-`macos-latest` with Python 3.10 and 3.12.
+`list_apps`.
 
 ## License
 

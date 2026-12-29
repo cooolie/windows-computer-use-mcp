@@ -303,6 +303,32 @@ class WindowResolutionTests(unittest.TestCase):
             with self.assertRaises(AppLookupError):
                 resolve_window("does-not-exist", [self._window(10, "Notes", "x")])
 
+    def test_top_level_window_at_ignores_dock_layer_20(self) -> None:
+        fake_windows = [
+            {
+                "window_id": 44,
+                "pid": 1265,
+                "owner": "Dock",
+                "title": "Dock",
+                "layer": 20,
+                "alpha": 1.0,
+                "onscreen": True,
+                "rect": Rect(0, 0, 2560, 1440),
+            },
+            {
+                "window_id": 9780,
+                "pid": 64998,
+                "owner": "TestApp",
+                "title": "Test",
+                "layer": 0,
+                "alpha": 1.0,
+                "onscreen": True,
+                "rect": Rect(200, 200, 720, 650),
+            },
+        ]
+        with mock.patch.object(macos, "list_cg_windows", return_value=fake_windows):
+            self.assertEqual(macos.top_level_window_at(400, 400), (9780, 64998))
+
 
 class FakeContext:
     def __init__(self) -> None:

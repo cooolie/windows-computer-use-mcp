@@ -910,16 +910,19 @@ def list_cg_windows(on_screen_only: bool = True) -> list[dict[str, Any]]:
 def top_level_window_at(x: int, y: int) -> tuple[int, int] | None:
     """Return ``(window_id, pid)`` of the topmost onscreen window at ``(x, y)``.
 
-    Only normal application windows and floating panels (``0 <= layer <= 20``)
-    with non-zero alpha are considered so the desktop, menu bar, and cursor
-    overlays do not cause false positives.
+    Only normal application windows, floating palettes, and modal panels
+    (``0 <= layer < 20``) with non-zero alpha are considered.  ``layer == 20``
+    is ``kCGDockWindowLevel``, where macOS Dock owns a full-screen transparent
+    backing window that would otherwise shadow every desktop coordinate.
     """
 
     for entry in list_cg_windows(on_screen_only=True):
         layer = entry["layer"]
-        if layer < 0 or layer > 20:
+        if layer < 0 or layer >= 20:
             continue
         if entry["alpha"] <= 0.0:
+            continue
+        if entry["owner"] in {"Window Server", "WindowManager", "Dock"}:
             continue
         rect: Rect | None = entry["rect"]
         if rect is None or rect.width <= 1 or rect.height <= 1:
